@@ -47,6 +47,7 @@ def subir_foto_supabase(ruta_local: str, prefijo: str) -> str:
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": mime,
+        "x-upsert": "true",
     }
     with open(ruta_local, "rb") as f:
         contenido = f.read()
@@ -55,12 +56,13 @@ def subir_foto_supabase(ruta_local: str, prefijo: str) -> str:
         f"{STORAGE_URL}/{nombre_archivo}",
         content=contenido,
         headers=headers_upload,
-        timeout=20,
+        timeout=25,
         verify=certifi.where(),
     )
     if res.status_code in (200, 201):
         return f"{SUPABASE_URL}/storage/v1/object/public/evidencias/{nombre_archivo}"
-    return ""
+    raise Exception(f"Storage ({res.status_code}): {res.text}")
+
 async def main(page: ft.Page):
     page.title = "MTTO BIELAS OS // HUD"
     page.bgcolor = BG_DARK
