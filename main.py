@@ -1,5 +1,6 @@
 import os
 import time
+import tempfile
 import flet as ft
 import httpx
 import certifi
@@ -146,7 +147,7 @@ async def main(page: ft.Page):
                     img_bytes = await visor_camara.take_picture()
                     if img_bytes:
                         ruta_temp = os.path.join(
-                            os.path.expanduser("~"),
+                            tempfile.gettempdir(),
                             f"captura_{destino}_{int(time.time())}.jpg",
                         )
                         with open(ruta_temp, "wb") as f_img:
