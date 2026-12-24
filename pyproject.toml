@@ -5,7 +5,7 @@ description = "MTTO BIELAS OS - Sistema Futurista de Mantenimiento"
 requires-python = ">=3.10"
 dependencies = [
     "flet>=1.1.4",
-    "flet-camera>=0.1.0",
+    "flet-camera>=1.1.4",
     "httpx>=0.27.0",
     "certifi>=2024.0.0",
 ]
