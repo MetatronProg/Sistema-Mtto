@@ -31,6 +31,16 @@ jobs:
           python -m pip install --upgrade pip
           pip install --no-cache-dir "flet>=1.1.4"
 
+      - name: Inyectar credenciales desde GitHub Secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          cat << EOF > secrets_app.py
+          SUPABASE_URL = "${SUPABASE_URL}"
+          SUPABASE_KEY = "${SUPABASE_KEY}"
+          EOF
+
       - name: Compilar APK Android
         run: |
           flet build apk --yes --verbose
