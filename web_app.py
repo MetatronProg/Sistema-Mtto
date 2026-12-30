@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 # ==========================================
 # CREDENCIALES DE SUPABASE (MTTO BIELAS OS)
 # ==========================================
-SUPABASE_URL = "https://supabase.co"
+SUPABASE_URL = "https://whbevavpzioiosbiputd.supabase.co"
 REST_URL = f"{SUPABASE_URL}/rest/v1"
 STORAGE_URL = f"{SUPABASE_URL}/storage/v1/object/evidencias"
 SUPABASE_KEY = "sb_publishable_h8yuMiOkpJhScsca2t-wdQ_rbfiBvZz"
