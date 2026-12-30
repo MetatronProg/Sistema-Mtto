@@ -1,8 +1,7 @@
 import os
 import io
-import time
 import base64
-import tempfile
+import asyncio
 import flet as ft
 import httpx
 import certifi
@@ -15,25 +14,12 @@ from datetime import datetime, timedelta
 
 # ==========================================
 # CREDENCIALES DE SUPABASE (MTTO BIELAS OS)
+# Leídas exclusivamente desde Render Environment
 # ==========================================
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+AUTH_URL = f"{SUPABASE_URL}/auth/v1/token?grant_type=password"
 REST_URL = f"{SUPABASE_URL}/rest/v1"
-STORAGE_URL = f"{SUPABASE_URL}/storage/v1/object/evidencias"
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
-NIP_SUPERVISOR = os.environ.get("NIP_SUPERVISOR", "")
-
-HEADERS = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}",
-    "Content-Type": "application/json",
-    "Prefer": "return=representation",
-}
-
-TURNOS_MINUTOS = {
-    "1ro Diurno (8.0h)": 480.0,
-    "2do Vespertino (7.5h)": 450.0,
-    "3ro Nocturno (8.5h)": 510.0,
-}
 
 BG_DARK = "#090D16"
 CARD_BG = "#111827"
@@ -44,10 +30,34 @@ NEON_RED = "#FF3D71"
 NEON_PURPLE = "#B388FF"
 BORDER_GLOW = "#1E293B"
 
-def generar_excel_en_memoria() -> bytes:
-    """Descarga los datos de Supabase y construye el Excel de 5 hojas en memoria."""
+
+def autenticar_supervisor(email: str, password: str) -> dict:
+    """Autentica contra Supabase Auth y devuelve el token JWT de sesión."""
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise ValueError("Variables SUPABASE_URL o SUPABASE_KEY no configuradas en Render.")
+    res = httpx.post(
+        AUTH_URL,
+        headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+        json={"email": email.strip(), "password": password},
+        timeout=15,
+        verify=certifi.where(),
+    )
+    if res.status_code != 200:
+        err = res.json().get("error_description") or res.json().get("msg") or "Credenciales inválidas"
+        raise PermissionError(err)
+    return res.json()
+
+
+def generar_excel_en_memoria(access_token: str) -> bytes:
+    """Descarga los datos con el token JWT del supervisor y construye el Excel de 5 hojas."""
+    headers_auth = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json",
+    }
+
     def get_df(endpoint: str) -> pd.DataFrame:
-        res = httpx.get(f"{REST_URL}/{endpoint}", headers=HEADERS, timeout=15, verify=certifi.where())
+        res = httpx.get(f"{REST_URL}/{endpoint}", headers=headers_auth, timeout=15, verify=certifi.where())
         return pd.DataFrame(res.json()) if res.status_code == 200 else pd.DataFrame()
 
     # 1. Refacciones
@@ -96,7 +106,6 @@ def generar_excel_en_memoria() -> bytes:
             f"Total de paros en quincena: {n_fallas}",
         ],
     })
-
     # 4. Faltantes y Obsoletas
     df_falt = get_df("solicitudes_refacciones?select=*&order=id.desc")
     cols_falt = ["fecha", "estatus", "especialidad", "motivo", "tipo_refaccion", "numero_parte", "numero_modelo", "descripcion", "linea_maquina", "tecnico", "foto_url"]
@@ -154,6 +163,9 @@ async def main(page: ft.Page):
     page.padding = 16
     page.scroll = ft.ScrollMode.ADAPTIVE
 
+    sesion = {"token": "", "email": "", "intentos": 0}
+    url_launcher = ft.UrlLauncher()
+
     def toast(texto: str, color: str = NEON_GREEN):
         sb = ft.SnackBar(
             content=ft.Text(texto, color=BG_DARK, weight=ft.FontWeight.BOLD),
@@ -163,20 +175,25 @@ async def main(page: ft.Page):
         page.overlay.append(sb)
         page.update()
 
-    def descargar_excel_navegador(e):
+    async def abrir_enlace(url: str):
+        if url:
+            await url_launcher.launch_url(url)
+
+    async def descargar_excel_navegador(e):
+        if not sesion["token"]:
+            toast("Sesión expirada. Vuelve a iniciar sesión.", NEON_RED)
+            return
         toast("Generando Bitácora Excel de 5 hojas...", NEON_CYAN)
         try:
-            excel_bytes = generar_excel_en_memoria()
+            excel_bytes = await asyncio.to_thread(generar_excel_en_memoria, sesion["token"])
             b64 = base64.b64encode(excel_bytes).decode("utf-8")
             nombre = f"Bitacora_Mtto_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
-            # Descarga directa en el navegador mediante Data URI
             data_url = f"data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,{b64}"
-            page.launch_url(data_url)
+            await url_launcher.launch_url(data_url)
             toast(f"Excel listo ({nombre}). Revisa tus Descargas.", NEON_GREEN)
         except Exception as ex:
             toast(f"Error al exportar: {ex}", NEON_RED)
 
-    # Tabla en vivo de últimos reportes para consulta rápida en oficina
     tabla_bitacora = ft.DataTable(
         border=ft.Border.all(1, BORDER_GLOW),
         heading_row_color="#1E293B",
@@ -193,14 +210,20 @@ async def main(page: ft.Page):
     )
 
     def refrescar_tabla_web(e=None):
+        if not sesion["token"]:
+            return
         tabla_bitacora.rows.clear()
+        headers_auth = {
+            "apikey": SUPABASE_KEY,
+            "Authorization": f"Bearer {sesion['token']}",
+        }
         try:
-            res = httpx.get(f"{REST_URL}/tiempos_muertos?select=*&order=id.desc&limit=30", headers=HEADERS, timeout=12, verify=certifi.where())
+            res = httpx.get(f"{REST_URL}/tiempos_muertos?select=*&order=id.desc&limit=30", headers=headers_auth, timeout=12, verify=certifi.where())
             if res.status_code == 200:
                 for f in res.json():
                     foto = f.get("foto_evidencia_url") or ""
                     btn_foto = (
-                        ft.TextButton("Ver Foto", on_click=lambda ev, u=foto: page.launch_url(u))
+                        ft.TextButton("Ver Foto", on_click=lambda ev, u=foto: page.run_task(abrir_enlace, u))
                         if foto
                         else ft.Text("-", color=ft.Colors.GREY_500)
                     )
@@ -217,11 +240,22 @@ async def main(page: ft.Page):
                             ]
                         )
                     )
+            else:
+                toast("Token inválido o sin permisos RLS en Supabase.", NEON_RED)
         except Exception as ex:
             toast(f"Error al cargar datos: {ex}", NEON_RED)
         page.update()
 
-    # Encabezado Web Supervisor
+    def cerrar_sesion_web(e):
+        sesion["token"] = ""
+        sesion["email"] = ""
+        tabla_bitacora.rows.clear()
+        contenedor_web.visible = False
+        login_box.visible = True
+        toast("Sesión cerrada de forma segura.", NEON_AMBER)
+
+    lbl_operador = ft.Text("Sincronizado con Supabase Auth", size=12, color=NEON_CYAN)
+
     header_web = ft.Container(
         padding=18,
         bgcolor=CARD_BG,
@@ -229,12 +263,13 @@ async def main(page: ft.Page):
         border=ft.Border.all(1, NEON_CYAN),
         content=ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            wrap=True,
             controls=[
                 ft.Row([
                     ft.Icon(ft.Icons.PRECISION_MANUFACTURING, color=NEON_CYAN, size=32),
                     ft.Column([
                         ft.Text("MTTO BIELAS OS // CONSOLA DE ESCRITORIO", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                        ft.Text("Sincronizado en tiempo real con Supabase", size=12, color=NEON_CYAN),
+                        lbl_operador,
                     ], spacing=2),
                 ]),
                 ft.Row([
@@ -245,24 +280,50 @@ async def main(page: ft.Page):
                         bgcolor=NEON_GREEN,
                         color=BG_DARK,
                         height=44,
-                        on_click=descargar_excel_navegador,
+                        on_click=lambda e: page.run_task(descargar_excel_navegador, e),
                     ),
+                    ft.IconButton(icon=ft.Icons.LOGOUT, icon_color=NEON_RED, tooltip="Cerrar sesión", on_click=cerrar_sesion_web),
                 ], spacing=10),
             ],
         ),
     )
 
-    # Pantalla de bloqueo por NIP para oficina
-    in_nip_web = ft.TextField(label="Ingresa tu NIP de Supervisor", password=True, can_reveal_password=True, width=280, on_submit=lambda e: desbloquear_web(None))
+    in_email_web = ft.TextField(label="Correo de Supervisor", border_color=NEON_CYAN, width=290)
+    in_pass_web = ft.TextField(label="Contraseña", password=True, can_reveal_password=True, border_color=NEON_CYAN, width=290)
+    spinner_login = ft.ProgressRing(width=20, height=20, visible=False)
     contenedor_web = ft.Column(visible=False, spacing=16, controls=[header_web, ft.Row([tabla_bitacora], scroll=ft.ScrollMode.ADAPTIVE)])
 
-    def desbloquear_web(e):
-        if in_nip_web.value == NIP_SUPERVISOR:
+    async def desbloquear_web(e):
+        if sesion["intentos"] >= 5:
+            toast("Demasiados intentos fallidos. Espera 30 segundos.", NEON_RED)
+            await asyncio.sleep(30)
+            sesion["intentos"] = 0
+            return
+
+        if not in_email_web.value.strip() or not in_pass_web.value:
+            toast("Ingresa correo y contraseña.", NEON_RED)
+            return
+
+        spinner_login.visible = True
+        page.update()
+        try:
+            data = await asyncio.to_thread(autenticar_supervisor, in_email_web.value, in_pass_web.value)
+            sesion["token"] = data["access_token"]
+            sesion["email"] = data.get("user", {}).get("email", in_email_web.value.strip())
+            sesion["intentos"] = 0
+            in_pass_web.value = ""
+            lbl_operador.value = f"Supervisor autenticado: {sesion['email']}"
             login_box.visible = False
             contenedor_web.visible = True
             refrescar_tabla_web()
-        else:
-            toast("NIP INCORRECTO", NEON_RED)
+        except Exception as ex:
+            sesion["intentos"] += 1
+            toast(f"Acceso denegado: {ex}", NEON_RED)
+        finally:
+            spinner_login.visible = False
+            page.update()
+
+    in_pass_web.on_submit = lambda e: page.run_task(desbloquear_web, e)
 
     login_box = ft.Container(
         alignment=ft.Alignment.CENTER,
@@ -279,8 +340,12 @@ async def main(page: ft.Page):
                 controls=[
                     ft.Icon(ft.Icons.LOCK_PERSON, color=NEON_CYAN, size=42),
                     ft.Text("ACCESO CONSOLA SUPERVISOR", size=16, weight=ft.FontWeight.BOLD, color=NEON_CYAN),
-                    in_nip_web,
-                    ft.Button("Entrar al Panel", bgcolor=NEON_CYAN, color=BG_DARK, width=280, height=44, on_click=desbloquear_web),
+                    in_email_web,
+                    in_pass_web,
+                    ft.Row([
+                        ft.Button("Entrar al Panel", bgcolor=NEON_CYAN, color=BG_DARK, width=240, height=44, on_click=lambda e: page.run_task(desbloquear_web, e)),
+                        spinner_login,
+                    ], alignment=ft.MainAxisAlignment.CENTER),
                 ],
             ),
         ),
@@ -288,6 +353,7 @@ async def main(page: ft.Page):
 
     page.add(login_box, contenedor_web)
 
-# En servidor web (Render), Flet escucha en el puerto asignado por la variable PORT
-puerto = int(os.environ.get("PORT", 8550))
-ft.run(main, view=ft.AppView.WEB_BROWSER, host="0.0.0.0", port=puerto)
+
+if __name__ == "__main__":
+    puerto = int(os.environ.get("PORT", 8550))
+    ft.run(main, view=ft.AppView.WEB_BROWSER, host="0.0.0.0", port=puerto)
