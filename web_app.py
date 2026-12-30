@@ -16,11 +16,11 @@ from datetime import datetime, timedelta
 # ==========================================
 # CREDENCIALES DE SUPABASE (MTTO BIELAS OS)
 # ==========================================
-SUPABASE_URL = "https://whbevavpzioiosbiputd.supabase.co"
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 REST_URL = f"{SUPABASE_URL}/rest/v1"
 STORAGE_URL = f"{SUPABASE_URL}/storage/v1/object/evidencias"
-SUPABASE_KEY = "sb_publishable_h8yuMiOkpJhScsca2t-wdQ_rbfiBvZz"
-NIP_SUPERVISOR = "561834927"
+SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+NIP_SUPERVISOR = os.environ.get("NIP_SUPERVISOR", "")
 
 HEADERS = {
     "apikey": SUPABASE_KEY,
